@@ -345,11 +345,11 @@
   border: 1px solid var(--g200) !important; border-radius: var(--r6) !important;
   overflow-x: auto !important; background: var(--g0) !important;
 }
-.zen-app table { width: 100% !important; border-collapse: collapse !important; font-size: 13px !important; margin: 0 !important; }
+.zen-app table { width: max-content !important; min-width: 0 !important; border-collapse: collapse !important; font-size: 13px !important; margin: 0 !important; }
 .zen-app th, .zen-app td {
   padding: 9px 14px !important;
   border-bottom: 1px solid var(--g100) !important;
-  text-align: right !important; white-space: nowrap !important;
+  text-align: left !important; white-space: nowrap !important;
 }
 .zen-app thead th {
   background: var(--g50) !important; color: var(--g700) !important;
@@ -459,6 +459,12 @@
     </div>
   </div>
 
+  <div class="zen-field" style="max-width:420px">
+    <label class="zen-lbl" for="diagnosticSelect">Puntos de temperatura</label>
+    <select id="diagnosticSelect" class="zen-in" multiple size="5" aria-describedby="diagnosticHelp"></select>
+    <small id="diagnosticHelp" style="display:block;color:var(--g500);font-size:11px;margin-top:3px">Elige los sensores concretos. Mantén Ctrl (Windows) o Cmd (Mac) para seleccionar varios. Las opciones dependen del origen elegido.</small>
+  </div>
+
   <label class="zen-check"><input type="checkbox" id="includeLocation" checked> Incluir direcciones en el informe</label>
 
   <!-- Action row: button + hint -->
@@ -551,18 +557,31 @@ var NO_DATA_HINTS={
 };
 var chart=null;
 geotab.addin.coldChainTempReport=function(){
-var api=null,el={},dev=null,timer=null,rep=null;
+var api=null,el={},dev=null,timer=null,rep=null,previousDiagnosticSources=[];
 function $(i){return document.getElementById(i);}
 function cache(){
   el.ds=$('deviceSearch');el.dr=$('deviceResults');el.dsel=$('deviceSelected');
   el.dsn=$('deviceSelectedName');el.dcb=$('deviceClearBtn');
   el.fd=$('fromDate');el.ft=$('fromTime');el.td=$('toDate');el.tt=$('toTime');
-  el.src=$('sourceSelect');el.int=$('intervalSelect');el.loc=$('includeLocation');el.gen=$('generateBtn');
+  el.src=$('sourceSelect');el.diag=$('diagnosticSelect');el.int=$('intervalSelect');el.loc=$('includeLocation');el.gen=$('generateBtn');
   el.hint=$('formHint');el.st=$('statusPanel');
   el.rp=$('resultsPanel');el.rt=$('resultsTitle');el.rb=$('resultsBadges');
   el.cp=$('chartPanel');el.cl=$('chartLegend');el.cv=$('tempChart');
   el.tp=$('tablePanel');el.tbl=$('resultsTable');el.pdf=$('exportPdfBtn');el.em=$('emptyState');
   el.ei=$('emptyIcon');el.et=$('emptyTitle');el.ed=$('emptyDesc');
+  refreshDiagnostics();
+}
+function selectedSources(){return Array.prototype.filter.call(el.src.options,function(o){return o.selected;}).map(function(o){return o.value;});}
+function refreshDiagnostics(){
+  if(!el.diag)return;
+  var current=Array.prototype.filter.call(el.diag.options,function(o){return o.selected;}).map(function(o){return o.value;}),available=[],sources=selectedSources(),addedSources=sources.filter(function(source){return previousDiagnosticSources.indexOf(source)<0;});
+  sources.forEach(function(source){(DIAGS[source]||[]).forEach(function(d){available.push({id:d.id,label:d.label,sourceId:source});});});
+  el.diag.innerHTML=available.map(function(d){return'<option value="'+esc(d.id)+'">'+esc(d.label)+'</option>';}).join('');
+  Array.prototype.forEach.call(el.diag.options,function(o){
+    var belongsToAdded=available.some(function(d){return d.id===o.value&&addedSources.indexOf(d.sourceId)>=0;});
+    o.selected=!current.length||current.indexOf(o.value)>=0||belongsToAdded;
+  });
+  previousDiagnosticSources=sources.slice();
 }
 function p2(n){return(n<10?'0':'')+n;}
 function tdv(d){return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate());}
@@ -626,16 +645,18 @@ function onGen(){
   if(isNaN(fd)||isNaN(td)){el.hint.textContent='Fechas u horas no validas.';return;}
   if(fd>td){el.hint.textContent='La fecha/hora de inicio debe ser anterior a la de fin.';return;}
   if((td-fd)/86400000>92)el.hint.textContent='Aviso: rango superior a 3 meses; puede tardar mas.';
-  var sources=Array.prototype.filter.call(el.src.options,function(o){return o.selected;}).map(function(o){return o.value;});
+  var sources=selectedSources();
   if(!sources.length){el.hint.textContent='Selecciona al menos un origen de datos.';return;}
-  run(dev,fd,td,parseInt(el.int.value,10),sources);
+  var selectedIds=Array.prototype.filter.call(el.diag.options,function(o){return o.selected;}).map(function(o){return o.value;});
+  if(!selectedIds.length){el.hint.textContent='Selecciona al menos un punto de temperatura.';return;}
+  var diags=[];
+  sources.forEach(function(source){(DIAGS[source]||[]).forEach(function(d){if(selectedIds.indexOf(d.id)>=0)diags.push({id:d.id,label:d.label,sourceId:source});});});
+  run(dev,fd,td,parseInt(el.int.value,10),sources,diags);
 }
-function run(device,fd,td,intv,sources){
+function run(device,fd,td,intv,sources,diags){
   var includeLocation=el.loc.checked;
   showSt('Consultando temperaturas de "'+device.name+'"...',false);
   el.rp.hidden=el.cp.hidden=el.tp.hidden=true;el.em.hidden=true;el.gen.disabled=true;
-  var diags=[];
-  sources.forEach(function(source){(DIAGS[source]||[]).forEach(function(d){diags.push({id:d.id,label:d.label,sourceId:source});});});
   var calls=diags.map(function(d){return['Get',{typeName:'StatusData',search:{deviceSearch:{id:device.id},diagnosticSearch:{id:d.id},fromDate:fd.toISOString(),toDate:td.toISOString()},resultsLimit:50000}];});
   if(includeLocation)calls.push(['Get',{typeName:'LogRecord',search:{deviceSearch:{id:device.id},fromDate:fd.toISOString(),toDate:td.toISOString()},resultsLimit:50000}]);
   api.multiCall(calls,function(res){el.gen.disabled=false;handle(device,fd,td,intv,sources,diags,res,includeLocation);},
@@ -643,6 +664,7 @@ function run(device,fd,td,intv,sources){
 }
 function bkt(iso,intv){var d=new Date(iso),m=d.getHours()*60+d.getMinutes(),bm=Math.floor(m/intv)*intv;return new Date(d.getFullYear(),d.getMonth(),d.getDate(),0,bm,0,0).getTime();}
 function handle(device,fd,td,intv,sources,diags,results,includeLocation){
+  sources=diags.reduce(function(list,diag){if(list.indexOf(diag.sourceId)<0)list.push(diag.sourceId);return list;},[]);
   var act=[],bkts={},tot=0,logs=includeLocation?(results[diags.length]||[]):[];
   diags.forEach(function(diag,idx){
     var recs=results[idx]||[];if(recs.length>0)act.push(diag);
@@ -819,6 +841,7 @@ function onPdf(){
 }
 function wire(){
   el.ds.addEventListener('input',deb(onDevIn,300));
+  el.src.addEventListener('change',refreshDiagnostics);
   el.dcb.addEventListener('click',clrDev);
   el.gen.addEventListener('click',onGen);
   el.pdf.addEventListener('click',onPdf);
